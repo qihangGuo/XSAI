@@ -29,7 +29,12 @@ object EvuScalarPreflight {
       !EvuIsa.supportsElementWidth(incomingOp.pad(8), incomingSew))
     val effectiveLmul = Mux(csr.configured, csr.config.vtype(2, 0), 0.U)
     val invalidGroup = !EvuIsa.supportsRegisterGroups(incoming.instr, effectiveLmul)
-    val permissionFault = !csr.permitted || illegalConfig || invalidGroup
+    val illegalNative = EvuNative.contains(incomingOp) &&
+      (!ep.matrixOperandFormats.B || effectiveLmul =/= 0.U ||
+        !EvuNative.valid(incoming.base, incoming.instr(11, 7), incoming.instr(24, 20),
+          Mux(csr.configured, csr.config.vl, incoming.vl)))
+    val disabledProduct = !ep.packedE4M3Product.B && incomingOp === EvuLowPrecision.packedProductOpcode.U
+    val permissionFault = !csr.permitted || illegalConfig || invalidGroup || illegalNative || disabledProduct
     val killed = source.bits.robIdx.needFlush(redirect)
     val direct = source.valid && !bufferLoad && !killed
     val directMemory = isEvu && (EvuIsa.isLoad(incomingOp) || EvuIsa.isStore(incomingOp)) && !permissionFault

@@ -115,7 +115,8 @@ class EvuVectorBackend(p: EvuParams, unifiedCommands: Boolean = false)(implicit 
     EvuOpcode.WMul, EvuOpcode.SatAdd, EvuOpcode.SatSub, EvuOpcode.SlideUp,
     EvuOpcode.SlideDown, EvuOpcode.ReduceAnd, EvuOpcode.ReduceOr, EvuOpcode.ReduceXor,
     EvuOpcode.Load, EvuOpcode.Store, EvuOpcode.Gather, EvuOpcode.GatherImm, EvuOpcode.Exp2
-  ).map(opcode === _).reduce(_ || _) || EvuRvvMath.contains(opcode) || EvuLowPrecision.contains(opcode) || EvuBlock.contains(opcode)
+  ).map(opcode === _).reduce(_ || _) || EvuRvvMath.contains(opcode) || EvuLowPrecision.contains(opcode) ||
+    EvuBlock.contains(opcode) || (p.matrixOperandFormats.B && EvuNative.contains(opcode))
 
   val isMemory = cmd.opcode === EvuOpcode.Load || cmd.opcode === EvuOpcode.Store
   val nextVat = if (unifiedCommands) cmd.jobId else RegInit(0.U(saturnParams.vatSz.W))
@@ -173,7 +174,8 @@ class EvuVectorBackend(p: EvuParams, unifiedCommands: Boolean = false)(implicit 
     EvuOpcode.FReduceMax -> OPFFunct6.fredmax.asUInt,
     EvuOpcode.Exp2 -> OPFFunct6.funary1.asUInt
   ))
-  val arithmeticBits = Mux(EvuBlock.contains(cmd.opcode), EvuBlock.encode(cmd),
+  val native = p.matrixOperandFormats.B && EvuNative.contains(cmd.opcode)
+  val arithmeticBits = Mux(native, EvuNative.encode(cmd), Mux(EvuBlock.contains(cmd.opcode), EvuBlock.encode(cmd),
     Mux(EvuLowPrecision.contains(cmd.opcode), EvuLowPrecision.encode(cmd),
     Mux(EvuRvvMath.contains(cmd.opcode), EvuRvvMath.encode(cmd),
     Mux(isSlide, EvuSaturnSlide.encode(cmd),
@@ -188,7 +190,7 @@ class EvuVectorBackend(p: EvuParams, unifiedCommands: Boolean = false)(implicit 
     Mux(isOpf, VectorConsts.OPFVV, Mux(isOpm, VectorConsts.OPMVV, VectorConsts.OPIVV)),
     cmd.vd,
     VectorConsts.opcVector
-  ))))))
+  )))))))
   val memoryBits = EvuSaturnMemory.encode(cmd)
 
   // Invalid, retired and unsupported commands must complete with an error,
@@ -198,7 +200,10 @@ class EvuVectorBackend(p: EvuParams, unifiedCommands: Boolean = false)(implicit 
     cmd.sew =/= 2.U || cmd.aux =/= 0.U || io.vstart =/= 0.U || io.vlmulSign || io.vlmulMag =/= 0.U ||
     Mux(cmd.opcode === EvuBlock.Amax, cmd.vl =/= 64.U || cmd.vs1 >= 4.U || cmd.vs2 === cmd.vd,
       cmd.vl =/= 16.U || cmd.base(63,14).orR))
-  val unsupportedOpcode = !isSaturnOpcode(cmd.opcode) || badBlock
+  val badNative = native && (!EvuNative.valid(cmd.base, cmd.vd, cmd.vs2, cmd.vl) ||
+    io.vstart =/= 0.U || cmd.aux =/= 0.U || io.vlmulSign || io.vlmulMag =/= 0.U)
+  val unsupportedOpcode = !isSaturnOpcode(cmd.opcode) || badBlock || badNative ||
+    (!p.packedE4M3Product.B && cmd.opcode === EvuLowPrecision.packedProductOpcode.U)
   // RVV permits VL=0 as a completed no-op. Do not send it into Saturn's
   // sequencer (which quite correctly expects at least one element); emit a
   // normal ordered completion instead.
@@ -263,13 +268,17 @@ class EvuVectorBackend(p: EvuParams, unifiedCommands: Boolean = false)(implicit 
       commandReadMask := UIntToOH(cmd.vs2, p.vectorRegs) |
         Mux(cmd.opcode === EvuBlock.Pack, UIntToOH(cmd.base(4,0), p.vectorRegs), 0.U)
     }
+    when(native) {
+      commandReadMask := UIntToOH(cmd.base(4,0), p.vectorRegs) |
+        UIntToOH(cmd.vs2, p.vectorRegs) | UIntToOH(cmd.vd, p.vectorRegs)
+    }
   }
   // Bound memory commands independently of arithmetic and retain EG hazards.
   reservations.io.commandValid := io.command.valid
   reservations.io.readMask := commandReadMask
   reservations.io.writeMask := commandWriteMask
   reservations.io.isMemory := isMemory
-  reservations.io.chainable := isSaturnOpcode(cmd.opcode) && !immediateCompletion
+  reservations.io.chainable := isSaturnOpcode(cmd.opcode) && !immediateCompletion && !native
   reservations.io.jobId := cmd.jobId
   reservations.io.accept := io.command.fire
   reservations.io.release.valid := io.completion.fire
@@ -290,7 +299,7 @@ class EvuVectorBackend(p: EvuParams, unifiedCommands: Boolean = false)(implicit 
   saturn.io.issue.bits := 0.U.asTypeOf(saturn.io.issue.bits)
   if (unifiedCommands) { saturn.io.issue.bits.vat := cmd.jobId }
   saturn.io.issue.bits.bits := Mux(isMemory, memoryBits, arithmeticBits)
-  saturn.io.issue.bits.vconfig.vl := localVl
+  saturn.io.issue.bits.vconfig.vl := Mux(native, (p.dlenBits / 32).U, localVl)
   saturn.io.issue.bits.scalarVrfSource := cmd.aux(5) || EvuLowPrecision.scaled(cmd.opcode)
   saturn.io.issue.bits.vconfig.vtype.vill := io.vill
   saturn.io.issue.bits.vconfig.vtype.reserved := 0.U
@@ -303,7 +312,7 @@ class EvuVectorBackend(p: EvuParams, unifiedCommands: Boolean = false)(implicit 
   saturn.io.issue.bits.vstart := Mux(cmd.aux(6), 0.U, io.vstart)
   saturn.io.issue.bits.segstart := 0.U
   saturn.io.issue.bits.segend := 0.U
-  saturn.io.issue.bits.rs1_data := cmd.base
+  saturn.io.issue.bits.rs1_data := Mux(native, Cat(cmd.vl(7,0), cmd.base(15,0)), cmd.base)
   saturn.io.issue.bits.rs2_data := cmd.stride.asUInt
   // Mapped commands use a page-relative address internally, avoiding any
   // truncation of canonical virtual addresses to Saturn's physical width.

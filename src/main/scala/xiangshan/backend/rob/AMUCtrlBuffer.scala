@@ -52,6 +52,7 @@ class AmuCtrlBufferIO()(implicit val p: Parameters, val params: BackendParams) e
     val valid = Bool()
   }
   val deqCommit = Input(Vec(CommitWidth, new DeqCommitBundle))
+  val evuHeadInstr = Option.when(p(ExternalVectorKey).enable)(Output(Valid(UInt(32.W))))
 
   // Redirect (no need to walk)
   class RedirectBundle extends Bundle {
@@ -340,6 +341,13 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
     }
   }
 
+  // The faulting command cannot retire. Read its encoding at the ROB head
+  // before redirect removes the entry, independently of commit.valid.
+  io.evuHeadInstr.foreach { head =>
+    val entry = amuCtrlEntries(io.deqCommit.head.ptr.value)
+    head.valid := entry.valid && entry.needAMU && entry.writebacked && entry.amuCtrl.evu
+    head.bits := entry.amuCtrl.evuData.instr
+  }
   val retiringEvu = io.deqCommit.map { deq =>
     val entry = amuCtrlEntries(deq.ptr.value)
     deq.valid && entry.needAMU && entry.writebacked && entry.amuCtrl.evu

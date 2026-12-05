@@ -42,6 +42,8 @@ object EvuSaturnParams {
     crossInstructionPrefetch = ep.crossInstructionPrefetch,
     slidePrefetch = ep.slidePrefetch,
     extendedResultForwarding = ep.extendedResultForwarding,
-    shortResultForwarding = ep.shortResultForwarding
+    shortResultForwarding = ep.shortResultForwarding,
+    matrixOperandFormats = ep.matrixOperandFormats,
+    packedE4M3Product = ep.packedE4M3Product
   )
 }

@@ -756,6 +756,14 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   io.exception.bits.gpaddr := io.readGPAMemData.gpaddr
   io.exception.bits.isForVSnonLeafPTE := io.readGPAMemData.isForVSnonLeafPTE
   io.exception.bits.instr := RegEnable(debug_deqUop.instr, exceptionHappen)
+  io.exception.bits.evuIllegalInstr := false.B
+  amuBuffer.flatMap(_.io.evuHeadInstr).foreach { head =>
+    val evuIllegal = head.valid && !intrEnable && exceptionDataRead.bits.exceptionVec(ExceptionNO.illegalInstr)
+    val captured = RegEnable(head.bits, exceptionHappen && evuIllegal)
+    val selected = RegEnable(evuIllegal, false.B, exceptionHappen)
+    io.exception.bits.evuIllegalInstr := selected
+    when(selected) { io.exception.bits.instr := captured }
+  }
   io.exception.bits.commitType := RegEnable(deqPtrEntry.commitType, exceptionHappen)
   io.exception.bits.exceptionVec := RegEnable(exceptionDataRead.bits.exceptionVec, exceptionHappen)
   // fetch trigger fire or execute ebreak

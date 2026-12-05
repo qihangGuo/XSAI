@@ -10,7 +10,7 @@ import yunsuan.vector.cvt.{ConvertFormat, ConvertParams, ConvertScale, GenericCo
 
 class LowPrecisionInstruction(entry: EvuLowPrecision.Entry) extends VectorInstruction {
   val props = Seq(F6(entry.funct6.U(6.W)), F3(VectorConsts.OPIVV), SEW(2.U), SetsWMask.N) ++
-    (if (entry.scaled) Seq(ReadsVS1.Y) else Seq(RS1(entry.subop.get.U(5.W))))
+    entry.subop.map(op => Seq(RS1(op.U(5.W)))).getOrElse(Seq(ReadsVS1.Y))
 }
 
 /** One layout adapter, three independent physical resources. Numeric latency is

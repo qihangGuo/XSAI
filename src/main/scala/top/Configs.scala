@@ -588,6 +588,16 @@ class DefaultExternalVectorMatrixConfig(n: Int = 1) extends Config(
   WithExternalVector() ++ new DefaultMatrixConfig(n)
 )
 
+class MatrixOperandExternalVectorMatrixConfig(n: Int = 1) extends Config(
+  WithExternalVector(EvuParams(enable = true, matrixOperandFormats = true)) ++
+    new DefaultMatrixConfig(n)
+)
+
+class PackedE4M3ExternalVectorMatrixConfig(n: Int = 1) extends Config(
+  WithExternalVector(EvuParams(enable = true, matrixOperandFormats = true, packedE4M3Product = true)) ++
+    new DefaultMatrixConfig(n)
+)
+
 class DefaultExternalVector16CommandMatrixConfig(n: Int = 1) extends Config(
   WithExternalVector(EvuParams(enable = true, commandDepth = 16)) ++ new DefaultMatrixConfig(n)
 )

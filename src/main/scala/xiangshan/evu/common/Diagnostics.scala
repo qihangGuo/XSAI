@@ -9,7 +9,7 @@ import xiangshan.evu.EvuLowPrecision
 object EvuOpClass {
   val names = Seq("mul", "addsub", "max", "exp2", "fma", "other",
     "e0_mul", "e0_addsub", "e0_max", "e0_exp2", "e0_other",
-    "red_sum", "red_max", "red_other", "xx8", "mxfp")
+    "red_sum", "red_max", "red_other", "xx8", "mxfp", "bf16_add", "bf16_mul", "packed_e4m3_mul")
   val width: Int = log2Ceil(names.size)
 
   def apply(op: ExecuteMicroOp): UInt = {
@@ -31,6 +31,10 @@ object EvuOpClass {
     when(EvuLowPrecision.backend(op.funct3, op.funct6, op.rs1)) {
       id := Mux(EvuLowPrecision.scaledBackend(op.funct6, op.rs1), 15.U, 14.U)
     }
+    when(EvuLowPrecision.arithmeticBackend(op.funct3, op.funct6)) {
+      id := Mux(op.funct6 === EvuLowPrecision.packedProductFunct6.U, 18.U,
+        Mux(op.funct6 === EvuLowPrecision.bf16AddFunct6.U, 16.U, 17.U))
+    }
     id
   }
 
@@ -43,7 +47,9 @@ object EvuOpClass {
     val lowp = if (sew == 2) PopCount(VecInit((0 until op.wmask.getWidth / 4).map { lane =>
       op.eidx +& lane.U < op.vl
     })) else 0.U
-    Mux(EvuLowPrecision.backend(op.funct3, op.funct6, op.rs1), lowp, ordinary)
+    val conversion = EvuLowPrecision.backend(op.funct3, op.funct6, op.rs1) &&
+      !EvuLowPrecision.arithmeticBackend(op.funct3, op.funct6)
+    Mux(conversion, lowp, ordinary)
   }
 }
 

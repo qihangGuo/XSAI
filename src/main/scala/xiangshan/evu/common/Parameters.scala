@@ -160,7 +160,8 @@ object VXFunctionalUnitGroups {
     VFExp2Factory,
     FPXX8Factory,
     FPMXFPFactory,
-    FPBF16ConvertFactory
+    FPBF16ConvertFactory,
+    FPBF16ArithmeticFactory
   )
 
   def allFPFUs(fmaPipeDepth: Int, useScalarFPFMA: Boolean, segmentedFPFMA: Boolean,
@@ -191,7 +192,10 @@ object VectorIssueStructure {
       VXIssuePathParams("fp_conv", params.vxissqEntries, Seq(VXSequencerParams("fp_conv", Seq(FPConvFactory)))),
       VXIssuePathParams("fp_xx8", params.vxissqEntries, Seq(VXSequencerParams("fp_xx8", Seq(FPXX8Factory)))),
       VXIssuePathParams("fp_mxfp", params.vxissqEntries, Seq(VXSequencerParams("fp_mxfp", Seq(FPMXFPFactory)))),
-      VXIssuePathParams("fp_bf16", params.vxissqEntries, Seq(VXSequencerParams("fp_bf16", Seq(FPBF16ConvertFactory))))
+      VXIssuePathParams("fp_bf16", params.vxissqEntries, Seq(VXSequencerParams("fp_bf16",
+        Seq(FPBF16ConvertFactory, FPBF16ArithmeticFactory) ++
+          (if (params.matrixOperandFormats) Seq(FPMatrixOperandFactory, FPMatrixBlockDotFactory) else Nil) ++
+          (if (params.packedE4M3Product) Seq(FPPackedE4M3ProductFactory) else Nil))))
     )
   }
 
@@ -387,6 +391,8 @@ case class VectorParams(
   slidePrefetch: Boolean = false,
   extendedResultForwarding: Boolean = false,
   shortResultForwarding: Boolean = false,
+  matrixOperandFormats: Boolean = false,
+  packedE4M3Product: Boolean = false,
 
   issStructure: VectorIssueStructure = VectorIssueStructure.Unified,
 

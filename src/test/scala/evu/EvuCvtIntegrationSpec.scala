@@ -482,6 +482,46 @@ class EvuCvtIntegrationSpec extends AnyFlatSpec with ChiselScalatestTester with 
           row
         }
         bankRows.foreach(row => println(s"EVU_CVT_BANK $row"))
+
+        // The BF16 producer uses different values in every physical group.
+        // Its downstream MUL consumes the packed result as vs1, including v0
+        // as the producer's other source. All values below are exact halves.
+        val a16 = (0 until 128).map(i => Seq(1f, 2f, 3f, 4f)((i + i / 32) % 4))
+        val b16 = (0 until 128).map(i => Seq(0.5f, 1f, 2f)((i + i / 16) % 3))
+        def bf(x: Float): BigInt = fp(x) >> 16
+        def withTail(values: Seq[BigInt], width: Int): BigInt =
+          (sentinel & ~mask(width * values.size)) | pack(values, width)
+        load(4, pack(a16.map(bf), 16))
+        load(0, pack(b16.map(bf), 16))
+        for (vl <- Seq(0, 1, 31, 32, 33, 65, 127, 128)) {
+          load(8, sentinel); load(9, sentinel)
+          val start = cycles
+          send(0x7c, 8, 4, vl, vs1 = 0, job = 4)
+          send(0x7d, 9, 4, vl, vs1 = 8, job = 5)
+          waitFor(4); waitFor(5)
+          println(s"EVU_BF16_ADD_MUL_PAIR vl=$vl dispatchToCompletions=${cycles - start}")
+          val sum = a16.zip(b16).take(vl).map { case (a, b) => a + b }
+          checkReg(8, withTail(sum.map(bf), 16), s"BF16 ADD VL=$vl")
+          checkReg(9, withTail(sum.zip(a16).map { case (s, a) => bf(s * a) }, 16), s"BF16 dependent MUL VL=$vl")
+        }
+        // An underflow halfway between 0 and the smallest subnormal raises UF|NX.
+        // Moving VL across the EG boundary activates 0 * Inf and adds NV.
+        val tiny = Seq.fill(128)(BigInt(1)).updated(32, BigInt(0))
+        val half = Seq.fill(128)(BigInt(0x3f00)).updated(32, BigInt(0x7f80))
+        load(4, pack(tiny, 16)); load(6, pack(half, 16)); load(8, sentinel)
+        send(0x7d, 8, 4, 32, vs1 = 6)
+        waitFor(flags = 3)
+        checkReg(8, withTail(Seq.fill(32)(BigInt(0)), 16), "inactive NV")
+        send(0x7d, 8, 4, 33, vs1 = 6)
+        waitFor(flags = 19)
+        checkReg(8, withTail(Seq.fill(32)(BigInt(0)) :+ BigInt(0x7fc0), 16), "UF/NX/NV across beats")
+        for (f7 <- Seq(0x7c, 0x7d)) {
+          send(f7, 4, 4, 0, vs1 = 6); waitFor(illegal = true)
+          send(f7, 6, 4, 0, vs1 = 6); waitFor(illegal = true)
+          send(f7, 8, 4, 33, vs1 = 6, aux = 2); waitFor(illegal = true)
+          send(f7, 8, 4, 129, vs1 = 6); waitFor(illegal = true)
+        }
+        println("EVU_BF16_BACKEND_PASS lengths=8 dependentPairs=8 flagCases=2 illegalCases=8")
         completionOrder.size shouldBe commands
 
         // Flush resets the actual backend; cancelled jobs must not appear after
@@ -500,6 +540,17 @@ class EvuCvtIntegrationSpec extends AnyFlatSpec with ChiselScalatestTester with 
         waitFor(4, expected(op(0x71), chainInput, 17, 127)._2)
         checkReg(8, expected(op(0x71), chainInput, 17, 127)._1, "flush recovery")
         completionOrder.size shouldBe (commands - 1)
+        load(4, pack(tiny, 16)); load(6, pack(half, 16))
+        send(0x7d, 8, 4, 128, vs1 = 6, job = 5)
+        for (_ <- 0 until 4) tick()
+        assert(!completed.contains(5))
+        dut.io.flush.poke(true.B); tick(); dut.io.flush.poke(false.B)
+        for (_ <- 0 until 40) { tick(); assert(!completed.contains(5)) }
+        load(4, pack(a16.map(bf), 16)); load(8, sentinel)
+        send(0x7c, 8, 4, 1, vs1 = 4, job = 5)
+        waitFor(5)
+        checkReg(8, withTail(Seq(bf(2f * a16.head)), 16), "BF16 flush and source alias")
+        completionOrder.size shouldBe (commands - 2)
         assert(scenarios >= 180 && comparisons > 90000 && requests > 0)
         println(s"EVU_CVT_INTEGRATION_PASS operations=${ops.size} scenarios=$scenarios byteComparisons=$comparisons commands=$commands memoryRequests=$requests cycles=$cycles forwarding=$forwarding")
       }

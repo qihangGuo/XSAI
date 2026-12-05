@@ -189,6 +189,15 @@ class ExecuteSequencer(allInsns: Seq[VectorInstruction], maxPipeDepth: Int, nFUs
   val use_wmask = !inst.vm && sets_wmask
   val eidx_tail = next_eidx === eff_vl
   val tail      = Mux(inst.reduction && usesAcc.B, acc_direct || (acc_fold && acc_last), eidx_tail)
+  private val hasPackedProduct = supported_insns.exists(i =>
+    i.props.contains(F3(OPIVV)) && i.props.contains(F6(EvuLowPrecision.packedProductFunct6.U(6.W))))
+  private val packedProduct = if (hasPackedProduct) {
+    inst.funct3 === OPIVV && inst.funct6 === EvuLowPrecision.packedProductFunct6.U
+  } else false.B
+  // The product consumes 16 bytes per source per issue. Keep the complete EG
+  // in the existing capture registers until the next issue changes source EG.
+  private val keepPackedSources = packedProduct && !tail && !io.dis.fire &&
+    (eidx >> dLenOffBits) === (next_eidx >> dLenOffBits)
   io.atTail := valid && tail && !inst.reduction
 
   io.dis.ready := (!valid || (tail && io.iss.fire)) && !io.dis_stall
@@ -262,6 +271,9 @@ class ExecuteSequencer(allInsns: Seq[VectorInstruction], maxPipeDepth: Int, nFUs
     when(EvuLowPrecision.backend(dis_inst.funct3, dis_inst.funct6, dis_inst.rs1)) {
       dis_vs2_eew := EvuLowPrecision.sourceEew(dis_inst.funct6, dis_inst.rs1)
       dis_vd_eew := EvuLowPrecision.destinationEew(dis_inst.funct6, dis_inst.rs1)
+    }
+    when(EvuLowPrecision.arithmeticBackend(dis_inst.funct3, dis_inst.funct6)) {
+      dis_vs1_eew := EvuLowPrecision.sourceEew(dis_inst.funct6, dis_inst.rs1)
     }
     val dis_incr_eew = Seq(
       Mux(dis_inst.renv1, dis_vs1_eew, 0.U),
@@ -347,8 +359,8 @@ class ExecuteSequencer(allInsns: Seq[VectorInstruction], maxPipeDepth: Int, nFUs
   } .elsewhen (io.iss.fire) {
     valid := !tail
     head := false.B
-    rvs1Captured := inst.scalarVrfSource && rvs1Captured && !io.dis.fire
-    rvs2Captured := false.B
+    rvs1Captured := (inst.scalarVrfSource || keepPackedSources) && rvs1Captured && !io.dis.fire
+    rvs2Captured := keepPackedSources && rvs2Captured
     rvdCaptured := false.B
     rvmCaptured := false.B
   }
@@ -398,7 +410,11 @@ class ExecuteSequencer(allInsns: Seq[VectorInstruction], maxPipeDepth: Int, nFUs
     val masks = Seq(source1, source2, ordinaryMask(vs3_eew))
     for (i <- 0 until 3) {
       ports(i).eligible := eligible && enabled(i) && !captured(i)
-      ports(i).mask := (if (vParams.shortResultForwarding) masks(i) else ~0.U(dLen.W))
+      // A partial forward only supplies bytes for the current slice. A
+      // captured packed-product operand must be valid for all four slices.
+      ports(i).mask := (if (vParams.shortResultForwarding && i < 2 && hasPackedProduct)
+        Mux(packedProduct, ~0.U(dLen.W), masks(i))
+        else if (vParams.shortResultForwarding) masks(i) else ~0.U(dLen.W))
     }
   }
   val raw_hazard = sourceRaw.reduce(_ || _)
@@ -491,10 +507,10 @@ class ExecuteSequencer(allInsns: Seq[VectorInstruction], maxPipeDepth: Int, nFUs
   val keepOperands = !io.iss.fire && !io.dis.fire
   when (io.rvs1.req.fire) {
     rvs1Data.foreach(_ := io.rvs1.resp)
-    rvs1Captured := !io.dis.fire && (keepOperands || inst.scalarVrfSource)
+    rvs1Captured := !io.dis.fire && (keepOperands || inst.scalarVrfSource || keepPackedSources)
     when(inst.scalarVrfSource && !io.dis.fire) { rvs1_mask := 0.U }
   }
-  when (io.rvs2.req.fire) { rvs2Data := io.rvs2.resp; rvs2Captured := keepOperands }
+  when (io.rvs2.req.fire) { rvs2Data := io.rvs2.resp; rvs2Captured := keepOperands || keepPackedSources }
   rvdData.foreach { data => when(io.rvd.req.fire) { data := io.rvd.resp; rvdCaptured := keepOperands } }
   rvmData.foreach { data => when(io.rvm.req.fire) { data := io.rvm.resp; rvmCaptured := keepOperands } }
   val source1 = rvs1Data.map(d => Mux(rvs1Captured, d, io.rvs1.resp)).getOrElse(0.U(dLen.W))
@@ -633,7 +649,9 @@ class ExecuteSequencer(allInsns: Seq[VectorInstruction], maxPipeDepth: Int, nFUs
   io.iss.bits.scalar := Mux(rgather_v || rgatherei16,
     rgather_eidx,
     Mux(zext_imm5, uscalar, sscalar))
-  when(blockPack) { io.iss.bits.scalar := inst.rs1_data }
+  when(blockPack || (vParams.matrixOperandFormats.B && inst.funct3 === 7.U)) {
+    io.iss.bits.scalar := inst.rs1_data
+  }
   io.iss.bits.use_zero_rvs2 := (rgather_zero && (rgather || rgatherei16)) ||
     (aligned_slide && !slide_source_valid)
 

@@ -32,12 +32,18 @@ object EvuFuMain {
         case FPXX8Factory                    => "FPXX8Pipe"
         case FPMXFPFactory                   => "FPMXFPPipe"
         case FPBF16ConvertFactory            => "FPBF16Pipe"
+        case FPBF16ArithmeticFactory         => "FPBF16ArithmeticPipe"
+        case FPMatrixBlockDotFactory            => "FPMatrixBlockDot"
+        case FPMatrixOperandFactory          => "FPMatrixOperand"
+        case FPPackedE4M3ProductFactory      => "FPPackedE4M3Product"
         case other => throw new IllegalArgumentException(s"Review changed production FU configuration: $other")
       }
       name -> f
     }
-    require(named.size == 15 && named.map(_._1).distinct.size == 15,
-      "Expected fifteen production FUs, including VFExp2")
+    val expected = 16 + (if (vp.matrixOperandFormats) 2 else 0) +
+      (if (vp.packedE4M3Product) 1 else 0)
+    require(named.size == expected && named.map(_._1).distinct.size == expected,
+      s"Expected $expected production FUs including the dedicated exp2 unit")
     named
   }
 

@@ -143,7 +143,7 @@ object EvuIsa {
       EvuOpcode.FDiv, EvuOpcode.FMin, EvuOpcode.FMax, EvuOpcode.FReduceSum,
       EvuOpcode.FReduceMin, EvuOpcode.FReduceMax, EvuOpcode.Exp2).map(opcode === _).reduce(_ || _)
     val exp2Width = !fp || sew === 1.U || sew === 2.U
-    Mux(EvuLowPrecision.contains(opcode) || EvuBlock.contains(opcode), sew === 2.U,
+    Mux(EvuLowPrecision.contains(opcode) || EvuBlock.contains(opcode) || EvuNative.contains(opcode), sew === 2.U,
       Mux(EvuRvvMath.contains(opcode), EvuRvvMath.validWidth(opcode, sew),
       (!isScalarForm(opcode) || sew === 2.U) &&
         sew <= maxSupportedSew.U && (!widening || sew < maxSupportedSew.U) && exp2Width))
@@ -324,10 +324,11 @@ class EvuDispatchAdapter(p: EvuParams) extends Module {
     EvuIsa.gather -> EvuOpcode.Gather,
     EvuIsa.scatter -> EvuOpcode.Scatter,
     EvuIsa.gatherImm -> EvuOpcode.GatherImm
-  ) ++ (EvuRvvMath.operations ++ EvuLowPrecision.operations ++ Seq(EvuBlock.Amax, EvuBlock.Pack)).map(op => op(6, 0) -> op))
+  ) ++ (EvuRvvMath.operations ++ EvuLowPrecision.operations ++ Seq(EvuBlock.Amax, EvuBlock.Pack, EvuNative.opcode.U(8.W))).map(op => op(6, 0) -> op))
   val supportedSew = EvuIsa.supportsElementWidth(opcode, EvuIsa.sew(instr))
   val controlOp = opcode === EvuOpcode.SetVli || opcode === EvuOpcode.SetVl
   val legal = EvuIsa.isCustom(instr) && opcode =/= EvuOpcode.Invalid && (supportedSew || controlOp) &&
+    (p.packedE4M3Product.B || opcode =/= EvuLowPrecision.packedProductOpcode.U) &&
     (f7 =/= EvuIsa.setvl || instr(14, 12) === 7.U) &&
     (!EvuIsa.isScalarForm(rawF7) || (p.scalarInstructions.B && EvuIsa.sew(instr) === 2.U)) &&
     (!(EvuRvvMath.unary(opcode) || EvuLowPrecision.unary(opcode)) || instr(19, 15) === 0.U)

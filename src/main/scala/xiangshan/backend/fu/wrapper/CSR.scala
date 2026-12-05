@@ -69,14 +69,8 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
 
   val csrMod = Module(new NewCSR)
   csrMod.io.evu <> csrIn.evu
-  private val evuOwnershipChange = isCSRAcc && (
-    addr === "h180".U || addr === "h280".U || addr === "h680".U ||
-    addr === "h300".U || addr === "h100".U || addr === "h200".U || addr === "h600".U ||
-    addr === "h30a".U || addr === "h10a".U || addr === "h60a".U || addr === "h747".U ||
-    addr >= "h3a0".U && addr <= "h3ef".U ||
-    addr >= "hbc0".U && addr <= "hbff".U) || isMret || isSret || isMNret || isDret
   private val evuControl = p(ExternalVectorKey).enable.B &&
-    (isCSRAcc && xiangshan.evu.EvuCSRs.needsDrain(addr) || evuOwnershipChange)
+    (isCSRAcc && xiangshan.evu.EvuCSRs.requiresOrderedAccess(addr) || isMret || isSret || isMNret || isDret)
   // Other BJU3 functions share these input bits, but not their opcode namespace.
   // In particular MSYNCRESET aliases MINIT here while this CSR input is invalid.
   private val evuReady = !valid || !evuControl || csrIn.evu.drained
@@ -138,6 +132,10 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
       in.bits.redirectFlush := redirectFlush
   }
   csrMod.io.trapInst := trapInstMod.io.currentTrapInst
+  when(csrIn.exception.valid && csrIn.exception.bits.evuIllegalInstr) {
+    csrMod.io.trapInst.valid := true.B
+    csrMod.io.trapInst.bits := csrIn.exception.bits.instr
+  }
   csrMod.io.fetchMalTval := trapTvalMod.io.tval
   csrMod.io.oldPrivSate := satpFlushMod.out.oldPrivState
   csrMod.io.oldSatpMode := satpFlushMod.out.oldSatpMode

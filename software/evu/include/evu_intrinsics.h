@@ -133,6 +133,10 @@ static inline uint32_t xv_setvl(uint64_t avl, uint64_t vtype) {
 #define XV_CVT_F32_MXE4M3(vd, scale, vs) XV_BINARY(0x79, vd, scale, vs, 2)
 #define XV_CVT_F32_MXE5M2(vd, scale, vs) XV_BINARY(0x7a, vd, scale, vs, 2)
 #define XV_CVT_F32_MXFP4(vd, scale, vs) XV_BINARY(0x7b, vd, scale, vs, 2)
+/* Packed BF16, public e32/m1. VL counts BF16 lanes. */
+#define XV_BF16_ADD(vd, vs1, vs2) XV_BINARY(0x7c, vd, vs1, vs2, 2)
+#define XV_BF16_MUL(vd, vs1, vs2) XV_BINARY(0x7d, vd, vs1, vs2, 2)
+#define XV_MUL_F32_E4M3(vd, vs1, vs2) XV_BINARY(0x2f, vd, vs1, vs2, 2)
 
 /* FP32/m1: four 16-lane maxima written to quarter 0..3 of vd[0:15].
  * PACK consumes a descriptor with positive inverse in [30:0], keep in [31].

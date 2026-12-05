@@ -90,6 +90,10 @@ class EvuConfigCSRSpec extends AnyFlatSpec with ChiselScalatestTester with Match
     (entries(0x46)._1.mask & (BigInt(7) << 12)) shouldBe (BigInt(7) << 12)
     (entries(0x46)._1.value & (BigInt(7) << 12)) shouldBe (BigInt(7) << 12)
     (entries(0x45)._1.mask & (BigInt(7) << 12)) shouldBe BigInt(0)
+    for (op <- Seq(0x7c, 0x7d)) {
+      (entries(op)._1.mask & (BigInt(7) << 12)) shouldBe (BigInt(7) << 12)
+      (entries(op)._1.value & (BigInt(7) << 12)) shouldBe (BigInt(2) << 12)
+    }
   }
 
   it should "publish only accepted normalized config and restore complete EVCFG state" in {

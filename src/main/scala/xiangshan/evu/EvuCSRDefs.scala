@@ -24,12 +24,21 @@ object EvuCSRs {
   def needsDrain(addr: UInt): Bool = Seq(cfg, fflags, vxsat, state, status, cause, epc, tval)
     .map(a => addr === a.U).reduce(_ || _)
 
+  // The CSR unit drains both mutable EVU state and protection/ownership
+  // CSRs. Rename must preserve ordering for reads of these same addresses.
+  def requiresOrderedAccess(addr: UInt): Bool = needsDrain(addr) ||
+    Seq(0x180, 0x280, 0x680, 0x300, 0x100, 0x200, 0x600, 0x30a, 0x10a, 0x60a, 0x747)
+      .map(a => addr === a.U).reduce(_ || _) ||
+    addr >= "h3a0".U && addr <= "h3ef".U || addr >= "hbc0".U && addr <= "hbff".U
+
   def capabilityValue(p: EvuParams): BigInt =
     BigInt(abiVersion) | (BigInt(7) << 16) |
       (BigInt(1) << 24) | // bit 25 is reserved after retirement of direct quantization
       (BigInt(1) << 26) | (BigInt(1) << 27) | (BigInt(1) << 28) |
-      EvuLowPrecision.entries.map(_.capabilityBit).distinct.map(bit => BigInt(1) << bit).reduce(_ | _) |
-      (if (p.dlenBits == 512 && p.splitFpIssue && p.fp32MinMaxTree) BigInt(1) << 30 else BigInt(0))
+      EvuLowPrecision.entries.filter(e => e.opcode != EvuLowPrecision.packedProductOpcode || p.packedE4M3Product)
+        .map(_.capabilityBit).distinct.map(bit => BigInt(1) << bit).reduce(_ | _) |
+      (if (p.dlenBits == 512 && p.splitFpIssue && p.fp32MinMaxTree) BigInt(1) << 30 else BigInt(0)) |
+      (if (p.matrixOperandFormats) BigInt(1) << 36 else BigInt(0))
 }
 
 /** Shared by scalar VL writeback and the authoritative retired CSR update. */

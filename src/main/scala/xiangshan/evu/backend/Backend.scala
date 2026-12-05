@@ -103,11 +103,12 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
           directSumLoad = directSumLoad && s.name == "fp_fma" &&
             !(layout.dedicated && layout.reductionOwner(c).isEmpty),
           restrictedInteger = s.name == "int" && c > 0,
-          unusedOperands = if (!vParams.externalConversionOperands) Set.empty[Int] else s.name match {
-            case "fp_bf16" | "fp_xx8" => Set(0, 2, 3)
-            case "fp_mxfp" => Set(2, 3)
-            case _ => Set.empty[Int]
-          }))
+          unusedOperands = if (vParams.externalConversionOperands && Set("fp_bf16", "fp_xx8", "fp_mxfp")(s.name)) {
+            // External lowp commands are unmasked. The shared slot can also contain
+            // binary BF16 operations and native operations that read old vd.
+            val sourcePorts = Seq(0 -> ReadsVS1.Y, 2 -> ReadsVD.Y)
+            sourcePorts.collect { case (port, read) if !s.insns.exists(_.props.contains(read)) => port }.toSet + 3
+          } else Set.empty[Int]))
           .suggestName(s"vxs${s.name}_$c")
       }
     }
@@ -1231,8 +1232,10 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
         fpUnits.zip(fires).map { case (u, fire) => fire && u.io.iss.bits.head })))
       stat.issues := diagnosticCount(s"diag_${name}_issues", PopCount(VecInit(fires)))
       def elements(sew: Int): UInt = fpUnits.zip(fires).zip(laneCounts(sew - 1)).map { case ((u, fire), lanes) =>
-        val lowp = xiangshan.evu.EvuLowPrecision.backend(u.io.iss.bits.funct3, u.io.iss.bits.funct6, u.io.iss.bits.rs1)
-        Mux(fire && Mux(lowp, (sew == 2).B, u.io.iss.bits.vd_eew === sew.U), lanes, 0.U)
+        val op = u.io.iss.bits
+        val conversion = xiangshan.evu.EvuLowPrecision.backend(op.funct3, op.funct6, op.rs1) &&
+          !xiangshan.evu.EvuLowPrecision.arithmeticBackend(op.funct3, op.funct6)
+        Mux(fire && Mux(conversion, (sew == 2).B, op.vd_eew === sew.U), lanes, 0.U)
       }.reduce(_ +& _)
       stat.elements16 := diagnosticCount(s"diag_${name}_elements16", elements(1))
       stat.elements32 := diagnosticCount(s"diag_${name}_elements32", elements(2))

@@ -42,8 +42,12 @@ case class EvuParams(
     crossInstructionPrefetch: Boolean = true,
     slidePrefetch: Boolean = true,
     extendedResultForwarding: Boolean = true,
-    shortResultForwarding: Boolean = true
+    shortResultForwarding: Boolean = true,
+    matrixOperandFormats: Boolean = false,
+    packedE4M3Product: Boolean = false
 ) {
+  require(!matrixOperandFormats || (splitFpIssue && vlenBits == 4096 && dlenBits == 512))
+  require(!packedE4M3Product || (splitFpIssue && vlenBits == 4096 && dlenBits == 512))
   require(vlenBits > 0 && vlenBits   % 8 == 0)
   require(dlenBits > 0 && dlenBits   % 8 == 0 && vlenBits > dlenBits && vlenBits % dlenBits == 0)
   require(mlenBits >= 16 && mlenBits % 8 == 0 && mlenBits <= dlenBits && dlenBits % mlenBits == 0)

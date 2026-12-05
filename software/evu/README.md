@@ -32,6 +32,69 @@ Additional regression and diagnostic guests:
 | `rvv_math_evu_test` | 15 RVV-mapped operations, m1/m2/mf2, E0, tails, flags and saturation |
 | `rmsnorm_nvfp4_evu_test` | Stage-by-stage RMSNorm/NVFP4 checks; also supplies kernels to the fused four-row guest |
 
+The packed BF16 add/multiply pair uses EVCAP[34].
+`MatrixOperandExternalVectorMatrixConfig` adds matrix operand conversions
+and G32 dots (EVCAP[36], descriptor family 7). All other families are reserved.
+`PackedE4M3ExternalVectorMatrixConfig` also provides packed FP8 multiplication
+(EVCAP[37]). Use vector EXP2, gather-immediate and the G128 vector quantizer
+for the Qwen FP8 path.
+
+Run `scripts/check_native_arithmetic_emu.sh EMU NEMU_SO OUTPUT` with matching
+SoC and NEMU builds that enable matrix operands. It checks all 13 matrix
+modes, illegal descriptors, packed BF16, attention and vocabulary projection.
+
+Use `include/r4_close_dispatch.h` to prepare a reusable FP8 tile plan. Pass
+`XV_FP8_MATCHED_PROFILE` when the hardware and memory configuration match
+the timing profile identified in `r4_close_routes.h`. The planner checks
+the shape, strides, requested output and EVU capabilities. Unmeasured
+shapes use expanded EVU. Set `XV_FP8_ALLOW_MATRIX` when the caller owns
+the matrix context and accepts CUTE's reduction order.
+
+For a single BF16 input row at K=3072, the calibrated packed kernel processes
+four output columns at a time and carries FP32 partial sums across K groups
+in the VRF. Projection and residual calls select it at N=1..25. At the
+measured N=26..28, 32 and 128, they select CUTE when matrix use is enabled.
+Custom timing tables can opt into these rules with `XV_FP8_DECODE4_PROFILE`.
+
+For dense projections across multiple full 8x128 output tiles, call
+`xv_project_fp8_matrix_tiles` from the same header. Give it the matrix context,
+packed tile-major E4M3FN weights, per-tile per-G128 FP32 scales, private
+`xv_fp8_matrix_tile_scratch`, and separate row-major FP32 and BF16 outputs.
+It quantizes each activation group once. CUTE computes the next tile while
+EVU scales and accumulates the preceding tile using a single 4 KiB partial.
+Build `NAME=fp8_matrix_tiles_evu_test` for a self-contained exact two-group
+check with one or two output tiles and padded row strides.
+
+For a self-contained functional check, generate exact inputs, weights and
+outputs using Python's standard library, then build the selector guest:
+
+```sh
+python3 scripts/generate_fp8_dispatch_smoke.py build/dispatch-fixture
+make NAME=r4_close_select_evu_test ARCH=riscv64-xs TOOLCHAIN=LLVM CUTE_FIXTURE_DIR="$PWD/build/dispatch-fixture"
+```
+
+For repeated MXINT4, MXE2M3, MXE3M2, MXFP4 or NVFP4 weights consumed by
+CUTE's BF16 matrix path, the host can prepare one physical B tile per K
+block before the first invocation:
+
+```sh
+python3 scripts/prepare_bf16_weight_tile.py MXINT4 128 weights.g32 packed-bf16.tile
+```
+
+The input contains one packed group per active output channel in column
+order, without scales. The output has 128 rows of 32 little-endian BF16
+elements (64-byte row stride, 8 KiB total). Unused columns and the second
+K half of an NVFP4 G16 row are zero. Load the buffer at a 64-byte-aligned
+address with BF16 `mlb`; apply each block's original scales and NV tensor
+factors to the raw FP32 partial in the epilogue. Keep the packed payload
+when EVU may consume the weights. The dynamic E4M3FN projection planner
+above accepts its own packed E4M3FN layout.
+
+To build a guest with prepared Qwen tensors, run
+`make NAME=r4_close_select_evu_test ARCH=riscv64-xs TOOLCHAIN=LLVM CUTE_FIXTURE_DIR=/path/to/fixtures`
+from this directory. The selector guest uses both `fixture.h` and
+`raw_fixture.h`; the projection and raw guests use their respective header.
+
 `Makefile` defaults to `vector_add_evu_test`. The old fused FlashAttention and
 `quanti8mma_evu_example` programs are retired; their binaries cannot run on the
 pure-vector ISA. Their sources and obsolete documentation remain available in

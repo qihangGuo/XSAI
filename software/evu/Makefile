@@ -13,6 +13,36 @@ INC_DIR += $(CURDIR)/include
 # Separate each application's objects from older shared build/am-build files.
 DST_DIR := $(CURDIR)/build/obj/$(NAME)
 
+CUTE_FIXTURE_TESTS := cute_attention_evu_test cute_linear_evu_test cute_lm_head_evu_test \
+  r4_close_projection_evu_test r4_close_raw_evu_test r4_close_select_evu_test
+ifneq ($(filter $(NAME),fp8_matrix_evu_test fp8_matrix_tiles_evu_test matrix_evu_sync_test $(CUTE_FIXTURE_TESTS)),)
+MARCH = rv64gc_zba_zbb_zbc_zbs_zbkb_zbkc_zbkx_zknd_zkne_zknh_zkr_zksed_zksh_zkt_zames_zmasync
+OBJDUMP_FLAGS ?= --mattr=+zames,+zmasync
+endif
+
+ifneq ($(filter $(NAME),$(CUTE_FIXTURE_TESTS)),)
+CUTE_FIXTURE_DIR ?= $(CURDIR)/build
+INC_DIR += $(CUTE_FIXTURE_DIR)
+CFLAGS += -ffp-contract=off -fno-tree-vectorize -fno-tree-slp-vectorize
+endif
+
+ifneq ($(filter $(NAME),r4_mxint4_evu_test r4_mxint4_perf_evu_test),)
+MXINT4_FIXTURE_DIR ?= $(CURDIR)/build
+INC_DIR += $(MXINT4_FIXTURE_DIR)
+CFLAGS += -ffp-contract=off -fno-tree-vectorize -fno-tree-slp-vectorize
+endif
+
+ifeq ($(NAME),fp8_matrix_evu_test)
+FP8_MATRIX_FIXTURE_DIR ?= $(CURDIR)/build
+INC_DIR += $(FP8_MATRIX_FIXTURE_DIR)
+CFLAGS += -ffp-contract=off -fno-tree-vectorize -fno-tree-slp-vectorize
+endif
+
+ifneq ($(filter $(NAME),silu_gate_evu_test native_hidden_norm_evu_test fp8_kblocks_evu_test),)
+QWEN_FIXTURE_DIR ?= $(CURDIR)/build
+INC_DIR += $(QWEN_FIXTURE_DIR)
+endif
+
 ifeq ($(NAME),vector_memory_path_evu_test)
 MEM_PATH_CASE ?= 0
 MEM_PATH_CACHE ?= -1
