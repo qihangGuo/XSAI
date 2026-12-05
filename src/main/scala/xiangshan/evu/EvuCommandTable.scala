@@ -24,20 +24,6 @@ class EvuCommandOutcome extends Bundle {
   val cause = UInt(4.W)
 }
 
-object EvuCommandOutcome {
-  def from(completion: EvuCompletion): EvuCommandOutcome = {
-    val outcome = Wire(new EvuCommandOutcome)
-    outcome.tval := completion.tval
-    outcome.tvalValid := completion.tvalValid
-    outcome.exception := completion.exception
-    outcome.fflags := completion.fflags
-    outcome.vxsat := completion.vxsat
-    outcome.dirtyVs := completion.dirtyVs
-    outcome.cause := completion.cause
-    outcome
-  }
-}
-
 class EvuCommandResult(p: EvuParams) extends Bundle {
   val jobId = UInt(log2Ceil(p.commandDepth).W)
   val epoch = UInt(2.W)
@@ -89,17 +75,11 @@ class EvuCommandTable(p: EvuParams, cpuOwnedPc: Boolean = false) extends Module 
   io.completion.valid := count =/= 0.U && completed(head) && !io.flush
   val record = records(head)
   io.completion.bits.pc.foreach(_ := pcs.get(head))
-  io.completion.bits.opcode := record.identity.opcode
-  io.completion.bits.vd := record.identity.vd
-  io.completion.bits.epoch := record.identity.epoch
-  io.completion.bits.jobId := head
-  io.completion.bits.tval := record.outcome.tval
-  io.completion.bits.tvalValid := record.outcome.tvalValid
-  io.completion.bits.exception := record.outcome.exception
-  io.completion.bits.fflags := record.outcome.fflags
-  io.completion.bits.vxsat := record.outcome.vxsat
-  io.completion.bits.dirtyVs := record.outcome.dirtyVs
-  io.completion.bits.cause := record.outcome.cause
+  io.completion.bits.opcode.foreach(_ := record.identity.opcode)
+  io.completion.bits.vd.foreach(_ := record.identity.vd)
+  io.completion.bits.epoch.foreach(_ := record.identity.epoch)
+  io.completion.bits.jobId.foreach(_ := head)
+  io.completion.bits.viewAsSupertype(new EvuCommandOutcome) := record.outcome
 
   val resultId = io.result.bits.jobId
   val matches = live(resultId) && records(resultId).identity.epoch === io.result.bits.epoch

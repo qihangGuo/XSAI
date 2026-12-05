@@ -129,7 +129,7 @@ class EvuCSRCoreIO(p: EvuParams, tagWidth: Int) extends Bundle {
   val accepted = Input(Valid(new EvuRetiredCommand(p, tagWidth)))
   val configPublished = Output(Valid(UInt(tagWidth.W)))
   val preflightConfigReady = Output(Bool())
-  val completed = Input(Valid(new EvuCompletion(p)))
+  val completed = Input(Valid(new EvuStatus))
   val drainResult = Input(Valid(new EvuDrainResult))
   val config = Output(new EvuExecutionConfig(p))
   val configured = Output(Bool())

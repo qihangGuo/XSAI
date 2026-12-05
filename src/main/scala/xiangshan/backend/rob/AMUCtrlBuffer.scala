@@ -13,7 +13,7 @@ import xiangshan.backend.BackendParams
 import xiangshan.backend.Bundles.DynInst
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.fu.matrix.Bundles._
-import xiangshan.evu.{EvuAmuCommandData, EvuCompletion, EvuCoreCommand, EvuExecutionResult, EvuIsa, EvuPageMap, EvuPageMapPool}
+import xiangshan.evu.{EvuAmuCommandData, EvuStatus, EvuCoreCommand, EvuDispatchRequest, EvuCommandOutcome, EvuIsa, EvuPageMap, EvuPageMapPool}
 
 class AmuCtrlBufferIO()(implicit val p: Parameters, val params: BackendParams) extends Bundle with HasXSParameter {
   // rob enq
@@ -27,6 +27,7 @@ class AmuCtrlBufferIO()(implicit val p: Parameters, val params: BackendParams) e
     val pcTransType = Option.when(env.EnableDifftest && HasMatrixExtension)(new AddrTransType)
   }
   val enq = Input(Vec(RenameWidth, new EnqBundle))
+  val dispatchDemand = Option.when(p(ExternalVectorKey).enable)(Input(Bool()))
   val dispatchEvuMaps = Option.when(p(ExternalVectorKey).enable)(Input(UInt(log2Ceil(RenameWidth + 1).W)))
   val canEnqueue = Output(Bool())
   val canEnqueueForDispatch = Output(Bool())
@@ -64,13 +65,13 @@ class AmuCtrlBufferIO()(implicit val p: Parameters, val params: BackendParams) e
   val redirect = Input(new RedirectBundle)
 
   // To Amu
-  val toAMU = Vec(CommitWidth, DecoupledIO(new AmuCtrlIO))
-  val evuCompletion = OptionWrapper(p(ExternalVectorKey).enable, Flipped(Decoupled(new EvuExecutionResult(p(ExternalVectorKey)))))
+  val toAMU = Vec(CommitWidth, DecoupledIO(new AmuCtrlIO(compact = true)))
+  val evuCompletion = OptionWrapper(p(ExternalVectorKey).enable, Flipped(Decoupled(new EvuCommandOutcome)))
   // One-cycle, in-order status pulse for the CSR/ROB side. EVU commands are
   // dispatched after the scalar instruction has retired, so their flags
   // cannot use the ordinary EXU writeback slot.
   val evuStatus = OptionWrapper(p(ExternalVectorKey).enable,
-    Output(Valid(new EvuCompletion(p(ExternalVectorKey)))))
+    Output(Valid(new EvuStatus)))
   val evuDirtyVs = Output(Bool())
 
   // If we enable difftest, there will be hartid
@@ -97,13 +98,6 @@ class AmuCtrlEntry(implicit p: Parameters) extends XSBundle {
   val mapSlot = Option.when(p(ExternalVectorKey).enable)(UInt(5.W))
   val canDeq = Bool()
   val evuAccepted = Bool()
-  val evuException = Bool()
-  // Preserve the full EVU architectural completion until this AMU entry is
-  // retired. The old implementation kept only exception and silently dropped
-  // fflags/vxsat/cause.
-  val evuFflags = UInt(5.W)
-  val evuVxsat = Bool()
-  val evuCause = UInt(4.W)
 
   def amuReqValid = valid && needAMU && writebacked && committed && !canDeq && !evuAccepted
 
@@ -145,13 +139,13 @@ object AmuCtrlBuffer {
  * 1. Instructions enter this buffer synchronously when entering ROB
  * 2. When buffer is full, it will backpressure ROB enqueue
  * 3. Synchronizes with ROB writeback and flush, no need for walking to rebuild context
- * 4. After ROB commit, starts handshake with AMU and dequeues after handshake fires
+ * 4. After ROB commit, issue in order. CUTE acceptance or an ordered EVU completion makes an entry reclaimable.
  */
 class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendParams) extends XSModule
   with HasXSParameter with HasCircularQueuePtrHelper {
 
   val io = IO(new AmuCtrlBufferIO)
-  val evuStatusReg = RegInit(0.U.asTypeOf(new EvuCompletion(p(ExternalVectorKey))))
+  val evuStatusReg = RegInit(0.U.asTypeOf(new EvuStatus))
   val evuStatusPulse = RegInit(false.B)
   io.evuStatus.foreach { status =>
     status.valid := evuStatusPulse
@@ -168,6 +162,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
       request.bits := io.evuMreleaseDrainRequest.get.bits
       io.evuMreleaseDrainRequest.get.ready := request.ready
     }
+    io.dispatchDemand.foreach(_ := robImp.io.dispatchDemandWithoutRob)
     io.dispatchEvuMaps.foreach(_ := robImp.io.dispatchEvuMaps.get)
     for (i <- 0 until RenameWidth) {
       io.enq(i).valid := robImp.io.enq.req(i).valid && robImp.canEnqueue(i) && !robImp.io.redirect.valid
@@ -239,14 +234,15 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   }.getOrElse((true.B, true.B))
 
   def expandControl(entry: AmuCtrlEntry, map: EvuPageMap): AmuCtrlIO = {
-    val result = Wire(new AmuCtrlIO)
+    val result = Wire(new AmuCtrlIO(compact = true))
     result.op := entry.amuCtrl.op
     result.evu := entry.amuCtrl.evu
     val identity = entry.amuCtrl.evuData
     val memory = EvuIsa.isLoad(identity.instr(31, 25)) || EvuIsa.isStore(identity.instr(31, 25))
     val commandMap = Mux(memory, map, 0.U.asTypeOf(map))
-    result.data := Mux(entry.amuCtrl.evu,
-      identity.expand(commandMap).asUInt, entry.amuCtrl.data)
+    val dispatch = EvuDispatchRequest.fromCore(identity.expand(commandMap),
+      entry.amuReqValid && entry.amuCtrl.evu, p(ExternalVectorKey))
+    result.data := Mux(entry.amuCtrl.evu, dispatch.asUInt, entry.amuCtrl.data)
     result.pc.foreach(_ := entry.amuCtrl.pc.get)
     result.coreid.foreach(_ := entry.amuCtrl.coreid.get)
     result
@@ -367,8 +363,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   io.evuRetired.bits.command := PriorityMux(selected.zip(io.deqCommit.zipWithIndex.map { case (deq, i) =>
     val entry = amuCtrlEntries(deq.ptr.value)
     // CSR retirement consumes instruction/config identity, never translations.
-    expandControl(entry, 0.U.asTypeOf(new EvuPageMap(p(ExternalVectorKey)))).data
-      .asTypeOf(new EvuCoreCommand(p(ExternalVectorKey)))
+    entry.amuCtrl.evuData.expand(0.U.asTypeOf(new EvuPageMap(p(ExternalVectorKey))))
   }))
 
   // Redirect (Sync with outer ROB)
@@ -490,17 +485,17 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
     }
     val expanded = expandControl(deqEntry, mapPool.map(_.io.data(i)).getOrElse(
       0.U.asTypeOf(new EvuPageMap(p(ExternalVectorKey)))))
-    amuCtrl.bits := Mux(deqEntry.amuReqValid, expanded, 0.U.asTypeOf(new AmuCtrlIO))
+    amuCtrl.bits := Mux(deqEntry.amuReqValid, expanded, 0.U.asTypeOf(new AmuCtrlIO(compact = true)))
     when (amuCtrl.fire) {
       // XSCore serializes these lanes through a fixed-priority arbiter.
       assert(!olderAmuReqValid, s"AMUCtrlBuffer: toAMU[$i] fired before an older AMU request")
       assert(!deqEntry.canDeq, s"AMUCtrlBuffer: deqEntry[$i] is already set to canDeq")
       when (amuCtrl.bits.evu) {
         deqEntry.evuAccepted := true.B
-        val f7 = amuCtrl.bits.data.asTypeOf(new EvuCoreCommand(p(ExternalVectorKey))).instr(31, 25)
+        val f7 = amuCtrl.bits.data.asTypeOf(new EvuDispatchRequest(p(ExternalVectorKey))).instr(31, 25)
         memIssueTrace.foreach { case (trace, ticks) =>
           when(trace.asBool && (EvuIsa.isLoad(f7) || EvuIsa.isStore(f7))) {
-            val pc = amuCtrl.bits.data.asTypeOf(new EvuCoreCommand(p(ExternalVectorKey))).pc
+            val pc = amuCtrl.bits.data.asTypeOf(new EvuDispatchRequest(p(ExternalVectorKey))).pc
             printf(p"[EVU-PREFLIGHT-CMD] event=send rob=${(dispatchPtr + i.U).asUInt} pc=0x${Hexadecimal(pc)} t=${ticks}\n")
           }
         }
@@ -551,7 +546,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
 
   mapPool.foreach { pool =>
     pool.io.release := io.toAMU.zip(issueEntries).map { case (port, entry) =>
-      val f7 = port.bits.data.asTypeOf(new EvuCoreCommand(p(ExternalVectorKey))).instr(31, 25)
+      val f7 = port.bits.data.asTypeOf(new EvuDispatchRequest(p(ExternalVectorKey))).instr(31, 25)
       Mux(port.fire && port.bits.evu && (EvuIsa.isLoad(f7) || EvuIsa.isStore(f7)),
         UIntToOH(entry.mapSlot.get, 32), 0.U(32.W))
     }.reduce(_ | _)
@@ -570,11 +565,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
       entry.amuCtrl.evu && entry.evuAccepted && !entry.canDeq && !io.redirect.valid
     when (completion.fire) {
       entry.canDeq := true.B
-      entry.evuException := completion.bits.exception
-      entry.evuFflags := completion.bits.fflags
-      entry.evuVxsat := completion.bits.vxsat
-      entry.evuCause := completion.bits.cause
-      evuStatusReg.resultFields := completion.bits
+      evuStatusReg.outcome := completion.bits
       evuStatusReg.pc := entry.amuCtrl.evuData.pc
       evuStatusPulse := true.B
       for (i <- 0 until CommitWidth) {
@@ -669,5 +660,17 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
     }
   }
 
+  if (p(ExternalVectorKey).enable) {
+    // Sample dispatch demand before ROB backpressure suppresses the enqueue requests.
+    val capacityStall = io.dispatchDemand.get && !canEnqueueForDispatch && mapDispatchReady && !io.redirect.valid
+    val head = deqEntries.head
+    val waiting = capacityStall && head.valid && head.evuAccepted && !head.canDeq
+    val f7 = head.amuCtrl.evuData.instr(31, 25)
+    val memory = EvuIsa.isLoad(f7) || EvuIsa.isStore(f7)
+    val configuration = f7 === EvuIsa.setvli || f7 === EvuIsa.setvl
+    XSPerfAccumulate("evu_amu_capacity_stall", capacityStall)
+    XSPerfAccumulate("evu_amu_capacity_stall_compute_head", waiting && !memory && !configuration)
+    XSPerfAccumulate("evu_amu_capacity_stall_memory_head", waiting && memory)
+  }
   XSPerfAccumulate("stall_by_matrix_fire", !io.canEnqueue && deqPtr =/= io.deqCommit(0).ptr)
 }

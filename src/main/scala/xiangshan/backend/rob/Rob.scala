@@ -41,7 +41,7 @@ import xiangshan.frontend.FtqPtr
 import xiangshan.mem.{LqPtr, LsqEnqIO, SqPtr, MlsqPtr}
 import xiangshan.backend.ctrlblock.{DebugLSIO, DebugLsInfo, LsTopdownInfo}
 import xiangshan.backend.fu.matrix.Bundles.AmuCtrlIO
-import xiangshan.evu.{EvuCompletion, EvuExecutionResult}
+import xiangshan.evu.{EvuStatus, EvuCommandOutcome}
 import xiangshan.backend.fu.vector.Bundles.VType
 import xiangshan.backend.rename.SnapshotGenerator
 import yunsuan.VfaluType
@@ -143,8 +143,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     })
 
     // to AMU
-    val amuCtrl = OptionWrapper(HasMatrixExtension, Vec(CommitWidth, DecoupledIO(new AmuCtrlIO)))
-    val evuCompletion = OptionWrapper(p(ExternalVectorKey).enable, Flipped(Decoupled(new EvuExecutionResult(p(ExternalVectorKey)))))
+    val amuCtrl = OptionWrapper(HasMatrixExtension, Vec(CommitWidth, DecoupledIO(new AmuCtrlIO(compact = true))))
+    val evuCompletion = OptionWrapper(p(ExternalVectorKey).enable, Flipped(Decoupled(new EvuCommandOutcome)))
     val evuBusy = Output(Bool())
     val evuPreflightBusy = Output(Bool())
     val evuPreflightReasons = Output(new xiangshan.evu.EvuPreflightReasons)
@@ -152,7 +152,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     val evuMreleaseDrainRequest = Option.when(p(ExternalVectorKey).enable)(Decoupled(UInt((new RobPtr).getWidth.W)))
     val evuMreleaseDrainDone = Option.when(p(ExternalVectorKey).enable)(Input(Valid(UInt((new RobPtr).getWidth.W))))
     val evuConfigPublished = Input(Valid(UInt((new RobPtr).getWidth.W)))
-    val evuStatus = Output(Valid(new EvuCompletion(p(ExternalVectorKey))))
+    val evuStatus = Output(Valid(new EvuStatus))
   })
 
   val exuWBs: Seq[ValidIO[ExuOutput]] = io.exuWriteback.filter(!_.bits.params.hasStdFu).toSeq

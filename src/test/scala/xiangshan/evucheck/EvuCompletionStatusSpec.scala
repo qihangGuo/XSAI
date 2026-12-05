@@ -12,7 +12,7 @@ import xiangshan.{ExternalVectorKey, XSCoreParamsKey, XSTileKey}
 import xiangshan.backend.BackendParams
 import xiangshan.backend.fu.NewCSR.MstatusModule
 import xiangshan.backend.rob.AmuCtrlBuffer
-import xiangshan.evu.{EvuCompletion, EvuCoreCommand, EvuIsa}
+import xiangshan.evu.{EvuCommandOutcome, EvuCoreCommand, EvuIsa}
 
 class EvuCompletionStatusHarness(implicit p: Parameters) extends Module {
   private implicit val backend: BackendParams = p(XSCoreParamsKey).backendParams
@@ -21,10 +21,11 @@ class EvuCompletionStatusHarness(implicit p: Parameters) extends Module {
   backend.allExuParams.foreach(_.bindBackendParam(backend))
   private val ep = p(ExternalVectorKey)
   val io = IO(new Bundle {
+    val funct7 = Input(UInt(7.W))
     val enqueue = Input(Bool())
     val writeback = Input(Bool())
     val commit = Input(Bool())
-    val completion = Flipped(Decoupled(new EvuCompletion(ep)))
+    val completion = Flipped(Decoupled(new EvuCommandOutcome))
     val redirect = Input(Bool())
     val initialize = Input(Bool())
     val dirtyVs = Output(Bool())
@@ -33,6 +34,7 @@ class EvuCompletionStatusHarness(implicit p: Parameters) extends Module {
     val sstatus = Output(UInt(64.W))
   })
   val amu = Module(new AmuCtrlBuffer)
+  amu.io.dispatchDemand.foreach(_ := false.B)
   amu.io.dispatchEvuMaps.foreach(_ := 0.U)
   amu.io.configPublished := 0.U.asTypeOf(amu.io.configPublished)
   amu.io.evuMreleaseDrainRequest.foreach(_.ready := false.B)
@@ -41,12 +43,13 @@ class EvuCompletionStatusHarness(implicit p: Parameters) extends Module {
   amu.io.enq(0).valid := io.enqueue
   amu.io.enq(0).reqValid := io.enqueue
   amu.io.enq(0).needAMU := true.B
+  amu.io.enq(0).evuMemory := EvuIsa.isLoad(io.funct7) || EvuIsa.isStore(io.funct7)
   amu.io.wb := 0.U.asTypeOf(amu.io.wb)
   val wb = amu.io.wb.find(_.bits.amuCtrl.nonEmpty).get
   wb.valid := io.writeback
   wb.bits.amuCtrl.get.evu := true.B
   val cmd = WireDefault(0.U.asTypeOf(new EvuCoreCommand(ep)))
-  cmd.instr := Cat(EvuIsa.add, 0.U(18.W), EvuIsa.custom0)
+  cmd.instr := Cat(io.funct7, 0.U(18.W), EvuIsa.custom0)
   cmd.length := ep.vlenBytes.U
   cmd.vl := EvuIsa.cpuCommandVl(ep, cmd.instr, cmd.config.vl)
   wb.bits.amuCtrl.get.data := cmd.asUInt
@@ -86,7 +89,7 @@ class EvuCompletionStatusSpec extends AnyFlatSpec with ChiselScalatestTester wit
       case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
     }
     test(new EvuCompletionStatusHarness).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
-      for ((opcode, dirty, fault, redirect) <- Seq(
+      for ((funct7, dirty, fault, redirect) <- Seq(
         (0x10, true, false, false), // LOAD
         (1, true, false, false), // ADD, including conservative empty ALU completion
         (0x45, true, false, false), // SETVLI
@@ -96,6 +99,7 @@ class EvuCompletionStatusSpec extends AnyFlatSpec with ChiselScalatestTester wit
         (0x10, true, true, false), // failed LOAD
         (0x10, true, false, true) // redirected completion
       )) {
+        dut.io.funct7.poke(funct7.U)
         dut.io.enqueue.poke(false.B)
         dut.io.writeback.poke(false.B)
         dut.io.commit.poke(false.B)
@@ -103,15 +107,14 @@ class EvuCompletionStatusSpec extends AnyFlatSpec with ChiselScalatestTester wit
         dut.io.initialize.poke(false.B)
         dut.io.completion.valid.poke(false.B)
         val c = dut.io.completion.bits
-        c.opcode.poke(opcode.U)
-        c.vd.poke(1.U)
+        c.tval.poke(0.U)
+        c.tvalValid.poke(false.B)
         c.exception.poke(fault.B)
         c.fflags.poke(0.U)
         c.vxsat.poke(false.B)
         c.dirtyVs.poke(dirty.B)
         c.cause.poke((if (fault) 6 else 0).U)
-        c.jobId.poke(0.U)
-        c.epoch.poke(0.U)
+
         dut.reset.poke(true.B)
         dut.clock.step(2)
         dut.reset.poke(false.B)

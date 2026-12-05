@@ -15,7 +15,7 @@ class EvuCSR(p: EvuParams, tagWidth: Int) extends Module {
     val read = Output(Vec(EvuCSRs.addresses.size, UInt(64.W)))
     val accepted = Input(Valid(new EvuRetiredCommand(p, tagWidth)))
     val configPublished = Output(Valid(UInt(tagWidth.W)))
-    val completed = Input(Valid(new EvuCompletion(p)))
+    val completed = Input(Valid(new EvuStatus))
     val drain = Input(Valid(new EvuDrainResult))
     val busy = Input(Bool())
     val config = Output(new EvuExecutionConfig(p))

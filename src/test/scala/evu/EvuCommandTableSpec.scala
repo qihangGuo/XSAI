@@ -65,9 +65,9 @@ class EvuCommandTableSpec extends AnyFlatSpec with ChiselScalatestTester with Ma
       result(dut, 0)
       for (i <- 0 until 32) {
         dut.io.completion.valid.expect(true.B)
-        dut.io.completion.bits.jobId.expect(i.U)
+        dut.io.completion.bits.jobId.get.expect(i.U)
         dut.io.completion.bits.pc.get.expect((0x80000000L + i * 4L).U)
-        dut.io.completion.bits.vd.expect(i.U)
+        dut.io.completion.bits.vd.get.expect(i.U)
         dut.io.completion.bits.fflags.expect(i.U)
         dut.io.completion.ready.poke(true.B)
         dut.clock.step()
@@ -121,11 +121,11 @@ class EvuCommandTableSpec extends AnyFlatSpec with ChiselScalatestTester with Ma
       dut.io.scheduleHead.expect(2.U)
       dut.io.completion.valid.expect(false.B)
       result(dut, 0)
-      dut.io.completion.bits.opcode.expect(EvuOpcode.Store)
+      dut.io.completion.bits.opcode.get.expect(EvuOpcode.Store)
       dut.io.completion.bits.dirtyVs.expect(false.B)
       dut.io.completion.ready.poke(true.B)
       dut.clock.step()
-      dut.io.completion.bits.opcode.expect(EvuOpcode.Add)
+      dut.io.completion.bits.opcode.get.expect(EvuOpcode.Add)
       dut.io.completion.bits.dirtyVs.expect(true.B)
     }
   }
@@ -183,7 +183,7 @@ class EvuCommandTableSpec extends AnyFlatSpec with ChiselScalatestTester with Ma
       dut.io.completion.valid.expect(false.B)
       result(dut, 0, epoch = 1)
       dut.io.completion.valid.expect(true.B)
-      dut.io.completion.bits.epoch.expect(1.U)
+      dut.io.completion.bits.getWidth shouldBe 77
     }
     }
   }
@@ -197,11 +197,11 @@ class EvuCommandTableSpec extends AnyFlatSpec with ChiselScalatestTester with Ma
         if (i == 0) { dut.io.completion.valid.expect(false.B) }
         else {
           dut.io.completion.valid.expect(true.B)
-          dut.io.completion.bits.jobId.expect((i - 1).U)
+          dut.io.completion.bits.jobId.get.expect((i - 1).U)
         }
         result(dut, i)
       }
-      dut.io.completion.bits.jobId.expect(7.U)
+      dut.io.completion.bits.jobId.get.expect(7.U)
       dut.clock.step()
       dut.io.busy.expect(false.B)
     }

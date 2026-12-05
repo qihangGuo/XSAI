@@ -34,7 +34,7 @@ import xiangshan.backend.trace.TraceCoreInterface
 import xiangshan.backend.fu.matrix._
 import xiangshan.backend.fu.matrix.Bundles._
 import cute.{CutePerfAsyncCrossing, CutePerfToCoreIO, XSCute}
-import xiangshan.evu.{EvuCoreCommand, EvuDispatchRequest, EvuExecutionResult, EvuTop}
+import xiangshan.evu.{EvuDispatchRequest, EvuCommandOutcome, EvuTop}
 
 object MatAcc extends Enumeration {
   type MatAcc = Value
@@ -365,15 +365,21 @@ class XSTile()(implicit p: Parameters) extends LazyModule
       }
 
       core.module.io.amuCtrl.foreach { amuCtrl =>
-        val matrixCommand = Wire(Decoupled(new AmuCtrlIO))
+        val matrixPort = cute.module.io.cute.ctrl2top.amuCtrl
+        val matrixCommand = Wire(Decoupled(chiselTypeOf(matrixPort.bits)))
         matrixCommand.valid := amuCtrl.valid && !amuCtrl.bits.evu
-        matrixCommand.bits := amuCtrl.bits
+        require(matrixCommand.bits.pc.isDefined == amuCtrl.bits.pc.isDefined)
+        require(matrixCommand.bits.coreid.isDefined == amuCtrl.bits.coreid.isDefined)
+        matrixCommand.bits.op := amuCtrl.bits.op
+        matrixCommand.bits.data := amuCtrl.bits.data(matrixPort.bits.data.getWidth - 1, 0)
+        matrixCommand.bits.pc.zip(amuCtrl.bits.pc).foreach { case (sink, source) => sink := source }
+        matrixCommand.bits.coreid.zip(amuCtrl.bits.coreid).foreach { case (sink, source) => sink := source }
 
         val evuReady = evuOpt.map { evu =>
-          val payload = amuCtrl.bits.data.asTypeOf(new EvuCoreCommand(p(ExternalVectorKey)))
+          val payload = amuCtrl.bits.data.asTypeOf(new EvuDispatchRequest(p(ExternalVectorKey)))
           val dispatch = Wire(Decoupled(new EvuDispatchRequest(p(ExternalVectorKey))))
           dispatch.valid := amuCtrl.valid && amuCtrl.bits.evu
-          dispatch.bits := EvuDispatchRequest.fromCore(payload, dispatch.fire, p(ExternalVectorKey))
+          dispatch.bits := payload
           if (useAcceleratorCDC) {
             val evuCommandCrossing = Module(new AsyncQueue(
               new EvuDispatchRequest(p(ExternalVectorKey)),
@@ -393,32 +399,15 @@ class XSTile()(implicit p: Parameters) extends LazyModule
         amuCtrl.ready := Mux(amuCtrl.bits.evu, evuReady, matrixCommand.ready)
 
         if (useAcceleratorCDC) {
-          val commandCrossing = Module(new AsyncQueue(new AmuCtrlIO, acceleratorCDC.command))
+          val commandCrossing = Module(new AsyncQueue(chiselTypeOf(matrixPort.bits), acceleratorCDC.command))
           commandCrossing.io.enq_clock := clock
           commandCrossing.io.enq_reset := reset.asBool
           commandCrossing.io.deq_clock := acceleratorClock
           commandCrossing.io.deq_reset := acceleratorReset.asBool
           commandCrossing.io.enq <> matrixCommand
-          val coreCommand = commandCrossing.io.deq.bits
-          val cuteCommand = cute.module.io.cute.ctrl2top.amuCtrl.bits
-          require(coreCommand.op.getWidth == cuteCommand.op.getWidth)
-          require(coreCommand.data.getWidth == cuteCommand.data.getWidth)
-          require(coreCommand.pc.isDefined == cuteCommand.pc.isDefined)
-          require(coreCommand.coreid.isDefined == cuteCommand.coreid.isDefined)
-          cute.module.io.cute.ctrl2top.amuCtrl.valid := commandCrossing.io.deq.valid
-          cuteCommand.op := coreCommand.op
-          cuteCommand.data := coreCommand.data
-          cuteCommand.pc.zip(coreCommand.pc).foreach { case (sink, source) => sink := source }
-          cuteCommand.coreid.zip(coreCommand.coreid).foreach { case (sink, source) => sink := source }
-          commandCrossing.io.deq.ready := cute.module.io.cute.ctrl2top.amuCtrl.ready
+          matrixPort <> commandCrossing.io.deq
         } else {
-          val cuteCommand = cute.module.io.cute.ctrl2top.amuCtrl
-          cuteCommand.valid := matrixCommand.valid
-          cuteCommand.bits.op := matrixCommand.bits.op
-          cuteCommand.bits.data := matrixCommand.bits.data
-          cuteCommand.bits.pc.zip(matrixCommand.bits.pc).foreach { case (sink, source) => sink := source }
-          cuteCommand.bits.coreid.zip(matrixCommand.bits.coreid).foreach { case (sink, source) => sink := source }
-          matrixCommand.ready := cuteCommand.ready
+          matrixPort <> matrixCommand
         }
       }
       core.module.io.amuRelease.foreach { amuRelease =>
@@ -684,7 +673,7 @@ class XSTile()(implicit p: Parameters) extends LazyModule
       core.module.io.evuCompletion.foreach { completion =>
         if (useAcceleratorCDC) {
           val evuCompletionCrossing = Module(new AsyncQueue(
-            new EvuExecutionResult(p(ExternalVectorKey)),
+            new EvuCommandOutcome,
             acceleratorCDC.completion
           ))
           evuCompletionCrossing.io.enq_clock := acceleratorClock
@@ -705,10 +694,10 @@ class XSTile()(implicit p: Parameters) extends LazyModule
       // are routed directly to the EVU dispatch adapter.
       if (cuteOpt.isEmpty) {
         core.module.io.amuCtrl.foreach { amuCtrl =>
-          val payload = amuCtrl.bits.data.asTypeOf(new EvuCoreCommand(p(ExternalVectorKey)))
+          val payload = amuCtrl.bits.data.asTypeOf(new EvuDispatchRequest(p(ExternalVectorKey)))
           val dispatch = evu.module.io.dispatch
           dispatch.valid := amuCtrl.valid && amuCtrl.bits.evu
-          dispatch.bits := EvuDispatchRequest.fromCore(payload, dispatch.fire, p(ExternalVectorKey))
+          dispatch.bits := payload
           amuCtrl.ready := Mux(amuCtrl.bits.evu, dispatch.ready, false.B)
         }
       }

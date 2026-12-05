@@ -215,7 +215,7 @@ class EvuTopImp(outer: EvuTop)(implicit p: Parameters) extends LazyModuleImp(out
     source.ready := result.ready
     result.bits.jobId := source.bits.jobId
     result.bits.epoch := source.bits.epoch
-    result.bits.outcome := EvuCommandOutcome.from(source.bits)
+    result.bits.outcome := source.bits.outcome
   }
   commandTable.io.result <> completionArbiter.io.out
   io.completion <> commandTable.io.completion

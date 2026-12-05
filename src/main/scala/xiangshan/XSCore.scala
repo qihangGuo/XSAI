@@ -38,7 +38,7 @@ import xiangshan.mem._
 import xiangshan.cache.mmu._
 import xiangshan.cache.mmu.TlbRequestIO
 import cute.CutePerfToCoreIO
-import xiangshan.evu.EvuExecutionResult
+import xiangshan.evu.EvuCommandOutcome
 import scala.collection.mutable.ListBuffer
 
 abstract class XSModule(implicit val p: Parameters) extends Module
@@ -120,9 +120,9 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
     })
     val dft = Option.when(hasDFT)(Input(new SramBroadcastBundle))
     val dft_reset = Option.when(hasDFT)(Input(new DFTResetSignals()))
-    val amuCtrl = Option.when(HasMatrixExtension)(Decoupled(new AmuCtrlIO))
+    val amuCtrl = Option.when(HasMatrixExtension)(Decoupled(new AmuCtrlIO(compact = true)))
     val evuDrain = OptionWrapper(p(ExternalVectorKey).enable, new xiangshan.evu.EvuDrainIO)
-    val evuCompletion = OptionWrapper(p(ExternalVectorKey).enable, Flipped(Decoupled(new EvuExecutionResult(p(ExternalVectorKey)))))
+    val evuCompletion = OptionWrapper(p(ExternalVectorKey).enable, Flipped(Decoupled(new EvuCommandOutcome)))
     val evuFlush = OptionWrapper(p(ExternalVectorKey).enable, Output(Bool()))
     val amuRelease = Option.when(HasMatrixExtension)(Flipped(Decoupled(new AmuReleaseIO2XS)))
     val cutePerf = Option.when(HasMatrixExtension)(Input(new CutePerfToCoreIO))
@@ -236,7 +236,7 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   backend.io.mem.storeDebugInfo <> memBlock.io.mem_to_ooo.storeDebugInfo
   
   if (HasMatrixExtension) {
-    val amuCtrlArbiter = Module(new Arbiter(new AmuCtrlIO, CommitWidth))
+    val amuCtrlArbiter = Module(new Arbiter(new AmuCtrlIO(compact = true), CommitWidth))
     amuCtrlArbiter.io.in <> backend.io.toAmu.get
     io.amuCtrl.get <> amuCtrlArbiter.io.out
 

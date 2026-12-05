@@ -173,7 +173,7 @@ object Bundles {
     }
   }
 
-  class AmuCtrlIO(implicit p: Parameters) extends XSBundle {
+  class AmuCtrlIO(compact: Boolean = false)(implicit p: Parameters) extends XSBundle {
     // op: Determine the operation
     // 0: MMA
     // 1: Load/Store
@@ -188,8 +188,13 @@ object Bundles {
     def isRelease() : Bool = op === AmuCtrlIO.releaseOp()
     def isArith()   : Bool = op === AmuCtrlIO.arithOp()
     // data: The ctrl signal for op
-    val data = UInt((if (p(ExternalVectorKey).enable)
-      math.max(150, (new xiangshan.evu.EvuCoreCommand(p(ExternalVectorKey))).getWidth) else 150).W)
+    private val ep = p(ExternalVectorKey)
+    private val dataWidth = if (!ep.enable) 150 else if (compact) {
+      (new xiangshan.evu.EvuDispatchRequest(ep)).getWidth
+    } else {
+      (new xiangshan.evu.EvuCoreCommand(ep)).getWidth
+    }
+    val data = UInt(dataWidth.W)
 
     val pc = Option.when(env.EnableDifftest) (UInt(64.W))
     val coreid = Option.when(env.EnableDifftest) (UInt(hartIdLen.W))
