@@ -299,10 +299,11 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
     }
   }
 
-  it should "resume after retirement has passed scalar entries" in {
+  it should "resume after retirement has passed scalar entries with coupled issue" in {
     val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
       "--disable-perf", "--disable-alwaysdb"))
     implicit val p: Parameters = base.alterPartial {
+      case ExternalVectorKey => base(ExternalVectorKey).copy(decoupledAmuIssue = false)
       case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
     }
     test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
